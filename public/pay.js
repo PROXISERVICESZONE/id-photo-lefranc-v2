@@ -1,5 +1,13 @@
-// Paiement : le fichier n'est rendu par le serveur qu'après confirmation FedaPay
-const memo = v => { try { if (v === undefined) return localStorage.getItem('commande'); localStorage.setItem('commande', v) } catch (e) {} return null };
+// La photo reste dans le téléphone ; le serveur confirme seulement le paiement
+const store = (mode, run) => new Promise((ok, ko) => {
+  const o = indexedDB.open('idphoto', 1);
+  o.onupgradeneeded = () => o.result.createObjectStore('c');
+  o.onerror = () => ko(o.error);
+  o.onsuccess = () => { const t = o.result.transaction('c', mode), q = run(t.objectStore('c'));
+    t.oncomplete = () => ok(q.result); t.onerror = () => ko(t.error) };
+});
+const recover = document.createElement('button');
+recover.className = 'p'; recover.textContent = 'RÉCUPÉRER MON FICHIER PAYÉ';
 
 window.pay = async blob => {
   say('Préparation du paiement…');
@@ -7,26 +15,27 @@ window.pay = async blob => {
     const r = await fetch('/api/orders', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
     const o = await r.json();
     if (!r.ok) throw new Error(o.error);
-    memo(o.id);
+    await store('readwrite', s => s.put({ token: o.token, blob }, 'last'));
     location.href = o.url;
   } catch (e) { say('Paiement impossible : ' + e.message) }
 };
 
-const order = new URLSearchParams(location.search).get('order') || memo();
-if (order) {
-  const b = document.createElement('button');
-  b.className = 'p'; b.textContent = 'RÉCUPÉRER MON FICHIER PAYÉ';
-  b.onclick = async () => {
-    say('Vérification du paiement…');
-    try {
-      const r = await fetch('/api/orders/' + encodeURIComponent(order) + '/file');
-      if (!r.ok) { say((await r.json()).error + ' (commande ' + order.slice(0, 8) + ')'); return }
-      const url = URL.createObjectURL(await r.blob());
-      // Lien visible : à toucher si le téléchargement automatique est bloqué
-      const a = document.createElement('a');
-      a.href = url; a.download = 'id-photo-lefranc.jpg'; a.className = 'f p'; a.textContent = 'ENREGISTRER MA PHOTO';
-      b.after(a); a.click(); say('Paiement confirmé.');
-    } catch (e) { say('Connexion impossible, réessayez.') }
-  };
-  document.getElementById('s1').prepend(b);
-}
+recover.onclick = async () => {
+  say('Vérification du paiement…');
+  try {
+    const c = await store('readonly', s => s.get('last'));
+    const r = await fetch('/api/check?token=' + encodeURIComponent(c.token));
+    if (!r.ok) { say((await r.json()).error); return }
+    const reader = new FileReader();
+    reader.onload = () => {
+      document.getElementById('paid')?.remove();
+      const box = document.createElement('div'); box.id = 'paid';
+      box.innerHTML = '<a class="f p" download="id-photo-lefranc.jpg">ENREGISTRER MA PHOTO</a><p>Si rien ne se passe, appuyez longuement sur l’image puis « Télécharger l’image ».</p><img alt="Votre photo payée" style="max-width:100%">';
+      box.querySelector('a').href = URL.createObjectURL(c.blob);
+      box.querySelector('img').src = reader.result;
+      recover.after(box); say('Paiement confirmé.');
+    };
+    reader.readAsDataURL(c.blob);
+  } catch (e) { say('Vérification impossible, réessayez.') }
+};
+store('readonly', s => s.get('last')).then(c => { if (c) document.getElementById('s1').prepend(recover) }).catch(() => {});
